@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use ibcmd_format_schema::{FieldId, ObjectKind, ProfileId};
 use ibcmd_ir::db_object_codec::{self, db_wire_spec};
 use ibcmd_ir::ir::{DbWriteCompat, IrObject, RefResolver};
@@ -301,6 +301,37 @@ fn encode_db_row(
     db_object_codec::encode_db_object_row(object, spec, profile, compat, resolver)
 }
 
+fn decode_constant_row_for_export(
+    row: &Brace,
+    profile: ProfileId,
+    resolver: &dyn ibcmd_ir::RefResolver,
+) -> Result<IrObject> {
+    use ibcmd_format_schema::constant;
+    use ibcmd_ir::ir::GeneratedTypeIr;
+    let (mut object, revision) =
+        ibcmd_ir::brace_codec::decode_constant_row_with_revision(row, profile, resolver)?;
+    if object.generated_type("ValueKey").is_none() {
+        if *revision != constant::REV_14_SPEC {
+            bail!("Constant record omits ConstantValueKey outside rev 14");
+        }
+        let derive = |domain: &[u8]| {
+            ibcmd_compiler_families::compiler::identity::derive_generation_uuid_v8(
+                domain,
+                &[object.uuid.as_bytes(), object.name().as_bytes()],
+            )
+            .to_string()
+        };
+        let type_id = derive(b"constant-value-key-type");
+        let value_id = derive(b"constant-value-key-value");
+        object.generated_types.push(GeneratedTypeIr {
+            category: "ValueKey".to_owned(),
+            type_id,
+            value_id,
+        });
+    }
+    Ok(object)
+}
+
 pub(crate) fn decode_row_ir(
     codec: IrCodec,
     row: &Brace,
@@ -329,7 +360,7 @@ pub(crate) fn decode_row_ir(
         IrCodec::IntegrationService => bc::decode_integration_service_row(row, profile, resolver),
         IrCodec::Bot => bc::decode_bot_row(row, profile, resolver),
         IrCodec::WebSocketClient => bc::decode_websocket_client_row(row, profile, resolver),
-        IrCodec::Constant => ibcmd_ir::brace_codec::decode_constant_row(row, profile, resolver),
+        IrCodec::Constant => decode_constant_row_for_export(row, profile, resolver),
         IrCodec::DefinedType => {
             ibcmd_ir::brace_codec::decode_defined_type_row(row, profile, resolver)
         }
@@ -587,11 +618,9 @@ pub(crate) fn names(codec: IrCodec, row: &Brace) -> Result<export::ObjectNames> 
             ProfileId::V8_5_1,
             &NamesPassStyleResolver::default(),
         )?,
-        IrCodec::Constant => ibcmd_ir::brace_codec::decode_constant_row_allowing_rev14(
-            row,
-            ProfileId::V8_3_27,
-            &RawUnresolvedResolver,
-        )?,
+        IrCodec::Constant => {
+            decode_constant_row_for_export(row, ProfileId::V8_3_27, &RawUnresolvedResolver)?
+        }
         IrCodec::FilterCriterion => ibcmd_ir::brace_codec::decode_filter_criterion_names(
             row,
             ProfileId::V8_3_27,
@@ -607,6 +636,56 @@ pub(crate) fn names(codec: IrCodec, row: &Brace) -> Result<export::ObjectNames> 
     object.names()
 }
 
+/// A command needs the complete name index only for projection. Its IR
+/// already holds all the referenced identities when it contributes its name.
+pub struct CommonCommandDescriptor {
+    object: IrObject,
+    profile: ProfileId,
+}
+
+impl CommonCommandDescriptor {
+    pub fn prepare(row: &Brace, version: &str) -> Result<(export::ObjectNames, Self)> {
+        let profile = super::profile_for_version(version)?;
+        let object =
+            ibcmd_ir::brace_codec::decode_common_command_row(row, profile, &RawUnresolvedResolver)?;
+        Ok((object.names()?, Self { object, profile }))
+    }
+
+    /// This is the post-index boundary for command reference checks.
+    pub fn into_xml(self, context: &export::ExportContext) -> Result<String> {
+        ibcmd_ir::xml_codec::encode_metadata_xml_with_resolver(
+            &self.object,
+            self.profile,
+            &CommandNames(&context.names),
+        )
+    }
+}
+
+// Unlike standalone descriptor inspection, a full model must resolve
+// command targets. Extensions can explicitly permit inherited identities.
+struct CommandNames<'a>(&'a export::NameIndex);
+impl RefResolver for CommandNames<'_> {
+    fn uuid_of(&self, _name: &str) -> Option<&str> {
+        None
+    }
+
+    fn name_of(&self, uuid: &str) -> Option<&str> {
+        self.0.name(uuid)
+    }
+
+    fn allow_raw_unresolved_refs(&self) -> bool {
+        self.0.raw_unresolved_refs()
+    }
+
+    fn type_name_of(&self, id: &str) -> Option<&str> {
+        self.0.type_name(id)
+    }
+
+    fn type_qname_of(&self, id: &str) -> Option<&str> {
+        self.0.type_override(id)
+    }
+}
+
 /// Database objects contribute their inline names and generated types before
 /// the fields which depend on those names can be resolved.
 pub struct IndexedDescriptor {
@@ -615,6 +694,19 @@ pub struct IndexedDescriptor {
 }
 
 impl IndexedDescriptor {
+    #[cfg(feature = "test-fixtures")]
+    pub fn pending_count(&self) -> usize {
+        fn count(object: &IrObject) -> usize {
+            object
+                .fields
+                .values()
+                .filter(|v| matches!(v, ibcmd_ir::ir::IrValue::Pending(_)))
+                .count()
+                + object.children.iter().map(count).sum::<usize>()
+        }
+        count(&self.object)
+    }
+
     pub fn prepare(kind: &str, row: &Brace, version: &str) -> Option<(export::ObjectNames, Self)> {
         let (object, profile) = if kind == ibcmd_schema::external_data_source::KIND {
             let object = super::external_data_source::decode_indexed(row).ok()?;
@@ -670,8 +762,17 @@ pub struct DeferredDescriptor {
 }
 
 impl DeferredDescriptor {
-    /// These codecs can preserve every unresolved reference, including a
-    /// command's type pattern, without guessing a qualified name.
+    /// Captures retained separately from ordinary identity-valued fields.
+    #[cfg(feature = "test-fixtures")]
+    pub fn capture_count(&self) -> usize {
+        self.attribute_fields.len()
+            + usize::from(self.handler_module.is_some())
+            + usize::from(self.picture_lookup)
+            + usize::from(self.style_uuid.is_some())
+    }
+
+    /// These codecs can preserve every unresolved reference, without
+    /// guessing a qualified name.
     pub fn prepare(kind: &str, row: &Brace, version: &str) -> Option<(export::ObjectNames, Self)> {
         let codec = for_kind(kind)?;
         let profile = super::profile_for_version(version).ok()?;
@@ -689,8 +790,7 @@ impl DeferredDescriptor {
             IrCodec::Subsystem => {
                 ibcmd_ir::brace_codec::decode_subsystem_with_child_ids(row, profile, &capture)
             }
-            IrCodec::CommonCommand
-            | IrCodec::CommandGroup
+            IrCodec::CommandGroup
             | IrCodec::Bot
             | IrCodec::WebService
             | IrCodec::DefinedType
@@ -768,10 +868,6 @@ impl DeferredDescriptor {
         };
         for (id, value) in &self.object.fields {
             let resolved = match value {
-                IrValue::Ref(reference) if object.kind == ObjectKind::CommonCommand => reference
-                    .strip_prefix(EXPLICIT_UUID_REFERENCE_PREFIX)
-                    .and_then(|uuid| names.name(uuid))
-                    .map(|name| IrValue::Ref(name.to_owned())),
                 IrValue::Ref(identity)
                     if matches!(
                         object.kind,
