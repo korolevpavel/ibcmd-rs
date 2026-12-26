@@ -1,13 +1,15 @@
 # Saved owner property controls (#1472)
 
-For the later reconciliation of the 146 historical keys and the tests
-of forward and reverse edits, see [Historical property controls](historical-controls.md).
-The measurements and source status below describe the original audit.
+For the reconciliation of the 146 historical keys and the tests of
+forward and reverse edits, see [Historical property controls](historical-controls.md).
 
-Run at the revision under test. The base for this measurement is
-`1fa26645f5fa5f793979ce12d9eb4ecaf48f7473`. The control gitlink in
+The original expanded measurement used base
+`1fa26645f5fa5f793979ce12d9eb4ecaf48f7473`. To reproduce the historical
+audit after #1502 and #1507, use audit commit
+`d2774fef6acf76fcbfa1bbb96318665110bc145d` on top of
+`f2d0a4e8bc4f53a09fa4a53c96fe9aba977ad949`. Both measurements and
 [the original experiment](https://github.com/Untru/ibcmd-rs/issues/1437)
-and on this base is `e8f9acadd3e3525812bcaa44693cd25e71905404`.
+use fixture gitlink `e8f9acadd3e3525812bcaa44693cd25e71905404`.
 
 ```sh
 git submodule update --init --recursive
@@ -153,7 +155,7 @@ per-case paths relative to `coverage/<build>/combined/native`. A changed
 case names the first differing observation. A missing operation-specific
 reference remains unverified even when the edited tag survives.
 
-## Historical measurement on 58fc7b5b4 with the audit extension
+## Historical measurements before and after #1502 and #1507
 
 | Build | Verified reads | Catalog zeros outside the original dictionary | Pilot reads | Task links |
 |---|---:|---:|---:|---:|
@@ -164,10 +166,20 @@ reference remains unverified even when the edited tag survives.
 The 13,357 observations include zeros in ChartOfAccounts and ScheduledJob.
 Ten additional explicit zeros outside the original dictionary belong to
 Catalog.CodeLength and Catalog.DescriptionLength (five each). All 13,367
-reads agreed. Each build
-had the same transition counts. Of five pilot changes, five survived
-readback. Of 141 remaining changes, 12 survived and 129 were refused.
-All 146 omissions were refused. For BusinessProcess.Task both operations
-returned `load_failed` (exit 2) without publishing a CF. These measurements
-describe the converter on this base. None of the 876 transitions has an
-independent platform witness. The audit makes no claim of edit parity.
+reads agreed on both bases. The inventory, saved CF hashes, read rows
+and input XML hashes for every transition were identical.
+
+Each build gave the following results for the same owner UUIDs.
+
+| Converter base | Pilot changes retained | Other changes retained | Task change retained (included in other) | Omissions refused |
+|---|---:|---:|---:|---:|
+| `58fc7b5b4` | 5/5 | 12/141 | 0/1 | 146/146 |
+| `f2d0a4e8b` | 5/5 | 141/141 | 1/1 | 146/146 |
+
+All 17 previously successful changes still passed on each build. The 129
+previously refused changes now survived readback, including the replacement
+of BusinessProcess.Task with Task.CovAddressedTask. Its exported name and
+target UUID agreed. Across the three builds all 438 omissions still returned
+`load_failed` (exit 2) without publishing a CF. A refusal supplies no
+readback value. None of the 876 transitions has an independent platform
+witness on the same owner. The audit makes no claim of edit parity.
