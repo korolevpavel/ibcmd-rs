@@ -54,6 +54,17 @@ fn check_form(xml: &[u8], version: &str) -> Result<()> {
         ),
         "Form.xml does not match platform XML version {version}"
     );
+    // The writer matches path suffixes such as Form/AutoTitle. A second
+    // Form at any depth could therefore overwrite the root properties.
+    let mut pending = vec![root];
+    while let Some(parent) = pending.pop() {
+        for node in parent.children() {
+            if let XmlNode::Element(child) = node {
+                ensure!(child.name().local() != "Form", "nested Form property scope");
+                pending.push(child);
+            }
+        }
+    }
     // The overlay writer dispatches by local name. A foreign property
     // must not override a property in the managed form namespace.
     let mut auto_title_seen = false;
@@ -72,6 +83,10 @@ fn check_form(xml: &[u8], version: &str) -> Result<()> {
         );
         if child.name().local() == "AutoTitle" {
             ensure!(!auto_title_seen, "duplicate Form property AutoTitle");
+            ensure!(
+                matches!(child.children(), [XmlNode::Text(value)] if matches!(value.value().trim(), "true" | "false")),
+                "expected a boolean Form property AutoTitle"
+            );
             auto_title_seen = true;
         }
     }

@@ -90,6 +90,8 @@ fn assert_overlay(base: &[u8]) {
         r#"<other:AutoTitle xmlns:other="urn:other">false</other:AutoTitle>"#,
         "<AutoTitle>false</AutoTitle>",
         r#"<Title xmlns="urn:other"/>"#,
+        r#"<Title><other:Form xmlns:other="urn:other"><other:AutoTitle>false</other:AutoTitle></other:Form></Title>"#,
+        "<Title><Form><AutoTitle>false</AutoTitle></Form></Title>",
     ] {
         let ambiguous = FORM.replace("</Form>", &format!("{property}</Form>"));
         fs::write(root.join("Form.xml"), ambiguous).unwrap();
@@ -97,6 +99,17 @@ fn assert_overlay(base: &[u8]) {
         assert!(!rejected.status.success(), "{property}");
         assert!(String::from_utf8_lossy(&rejected.stderr).contains("Form property"));
         assert!(!root.join("ambiguous").exists());
+    }
+    for value in ["<AutoTitle/>", "<AutoTitle>  </AutoTitle>"] {
+        fs::write(
+            root.join("Form.xml"),
+            FORM.replace("<AutoTitle>true</AutoTitle>", value),
+        )
+        .unwrap();
+        let rejected = run(&root, KEY, "empty");
+        assert!(!rejected.status.success(), "{value}");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("AutoTitle"));
+        assert!(!root.join("empty").exists());
     }
     let edit = FORM.replace("true", "false");
     fs::write(root.join("Form.xml"), &edit).unwrap();
