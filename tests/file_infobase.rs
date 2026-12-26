@@ -745,6 +745,7 @@ fn own_file_first_commands_xml_cf_on_both_profiles() {
         let platform_arg = std::ffi::OsString::from(format!("--platform={platform}"));
         let create = |db: &Path| {
             ok(&run_without_platform(&[
+                "--telemetry".into(),
                 "infobase".into(),
                 "create".into(),
                 db_path(db),
@@ -755,6 +756,7 @@ fn own_file_first_commands_xml_cf_on_both_profiles() {
         };
         let import = |db: &Path, source: &Path| {
             run_without_platform(&[
+                "--telemetry".into(),
                 "infobase".into(),
                 "config".into(),
                 "import".into(),
@@ -765,6 +767,7 @@ fn own_file_first_commands_xml_cf_on_both_profiles() {
         };
         let export = |db: &Path, output: &Path| {
             ok(&run_without_platform(&[
+                "--telemetry".into(),
                 "infobase".into(),
                 "config".into(),
                 "export".into(),
@@ -775,6 +778,7 @@ fn own_file_first_commands_xml_cf_on_both_profiles() {
         };
         let args = |db: &Path| {
             [
+                "--telemetry".into(),
                 "infobase".into(),
                 "config".into(),
                 "apply".into(),
@@ -889,6 +893,7 @@ fn own_file_first_commands_xml_cf_on_both_profiles() {
         assert_same_tree(&stage, &active, &["ConfigDumpInfo.xml"]);
         let cf = dir.join("commands.cf");
         ok(&run_without_platform(&[
+            "--telemetry".into(),
             "infobase".into(),
             "config".into(),
             "save".into(),
@@ -900,6 +905,7 @@ fn own_file_first_commands_xml_cf_on_both_profiles() {
         let cfdb = dir.join("cf-db");
         create(&cfdb);
         ok(&run_without_platform(&[
+            "--telemetry".into(),
             "infobase".into(),
             "config".into(),
             "load".into(),
@@ -921,9 +927,34 @@ fn own_file_first_commands_xml_cf_on_both_profiles() {
         fs::write(command_path, bad_xml).unwrap();
         let bad = dir.join("bad");
         create(&bad);
-        ok(&import(&bad, &source));
-        let before = fs::read(bad.join("1Cv8.1CD")).unwrap();
         let backup = ibcmd_filedb::backup_file(&bad);
+        let before = fs::read(bad.join("1Cv8.1CD")).unwrap();
+        let prior = fs::read(&backup).ok();
+        let rejected = import(&bad, &source);
+        assert!(!rejected.status.success());
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr)
+                .contains("unresolved CommandGroup reference 00000000-0000-0000-0000-000000a90103"),
+            "{}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+        assert_eq!(fs::read(bad.join("1Cv8.1CD")).unwrap(), before);
+        assert_eq!(fs::read(&backup).ok(), prior);
+
+        // Verified import now rejects this command before ConfigSave is written.
+        // Stage the malformed source only in this disposable database to exercise
+        // the independent apply guard against already stored input.
+        ok(&run_without_platform(&[
+            "--telemetry".into(),
+            "infobase".into(),
+            "config".into(),
+            "import".into(),
+            db_path(&bad),
+            platform_arg.clone(),
+            "--no-verify".into(),
+            source.as_os_str().to_owned(),
+        ]));
+        let before = fs::read(bad.join("1Cv8.1CD")).unwrap();
         let prior = fs::read(&backup).ok();
         let result = run_without_platform(&args(&bad));
         assert!(!result.status.success());
@@ -6852,4 +6883,128 @@ fn a_cf_with_an_archived_deleted_row_loads_with_its_own_list() {
     let out = dir.join("xml");
     ok(&export(&db, &out));
     assert_same_tree(&fixtures().join("tiny-xml"), &out, &["ConfigDumpInfo.xml"]);
+}
+
+#[test]
+fn explicit_catalog_edit_survives_reload() {
+    let dir = scratch("catalog-property");
+    let source = ordinary_first_source(&dir, true);
+    let db = dir.join("db");
+    let run_file = |args: &[&str], path: &Path| {
+        let mut command = vec!["--telemetry".into(), "infobase".into()];
+        command.extend(args.iter().map(std::ffi::OsString::from));
+        command.extend([db_path(&db), "--platform=8.5.1.1529".into()]);
+        if args == ["create"] {
+            command.extend([
+                "--locale=ru_RU".into(),
+                "--apply".into(),
+                format!("--import={}", path.display()).into(),
+            ]);
+        } else {
+            command.push(path.into());
+        }
+        run_without_platform(&command)
+    };
+    ok(&run_file(&["create"], &source));
+    let tree = dir.join("before");
+    ok(&run_file(&["config", "export"], &tree));
+    let path = tree.join("Catalogs/CovTemplate.xml");
+    let original = fs::read_to_string(&path).unwrap();
+    let invalid = original.replace(
+        "<LevelCount>2</LevelCount>",
+        "<LevelCount>4294967296</LevelCount>",
+    );
+    assert_ne!(original, invalid);
+    fs::write(&path, invalid).unwrap();
+    let rejected = run_file(&["config", "import"], &tree);
+    assert!(
+        !rejected.status.success(),
+        "accepted overflowing LevelCount"
+    );
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("LevelCount"));
+    fs::write(&path, &original).unwrap();
+    let unchanged = dir.join("unchanged");
+    ok(&run_file(&["config", "export"], &unchanged));
+    assert_same_tree(&tree, &unchanged, &["ConfigDumpInfo.xml"]);
+    let edited = original.replace(
+        "<CheckUnique>true</CheckUnique>",
+        "<CheckUnique>false</CheckUnique>",
+    );
+    assert_ne!(original, edited);
+    fs::write(path, edited).unwrap();
+    ok(&run_file(&["config", "import"], &tree));
+    let back = dir.join("after");
+    ok(&run_file(&["config", "export"], &back));
+    assert_same_tree(&tree, &back, &["ConfigDumpInfo.xml"]);
+}
+
+#[test]
+fn selected_module_flag_requires_explicit_value_and_preserves_body() {
+    const OWNER: &str = "CommonModules/ФайловаяБазаПроверка.xml";
+    const BODY: &str = "CommonModules/ФайловаяБазаПроверка/Ext/Module.bsl";
+    const FLAG: &str = "<ClientOrdinaryApplication>true</ClientOrdinaryApplication>";
+    let dir = scratch("selected-ordinary-flag");
+    let source = ordinary_first_source(&dir, true);
+    let descriptor = source.join(OWNER);
+    let xml = fs::read_to_string(&descriptor).unwrap();
+    assert!(xml.contains(FLAG));
+    let body = fs::read(source.join(BODY)).unwrap();
+    assert!(!body.is_empty());
+    let platform = "--platform=8.5.1.1529";
+    for old in [true, false] {
+        let db = dir.join(format!("base-{old}"));
+        let owner = |flag: bool| {
+            xml.replace(
+                FLAG,
+                &format!("<ClientOrdinaryApplication>{flag}</ClientOrdinaryApplication>"),
+            )
+        };
+        fs::write(&descriptor, owner(old)).unwrap();
+        ok(&run_without_platform(&[
+            "--telemetry".into(),
+            "infobase".into(),
+            "create".into(),
+            db_path(&db),
+            platform.into(),
+            "--locale=ru_RU".into(),
+            "--apply".into(),
+            format!("--import={}", source.display()).into(),
+        ]));
+        let select = || {
+            run_without_platform(&[
+                "--telemetry".into(),
+                "infobase".into(),
+                "config".into(),
+                "import".into(),
+                "files".into(),
+                db_path(&db),
+                platform.into(),
+                format!("--base-dir={}", source.display()).into(),
+                "--partial".into(),
+                OWNER.into(),
+            ])
+        };
+        let data = db.join("1Cv8.1CD");
+        let before = fs::read(&data).unwrap();
+        fs::write(&descriptor, xml.replace(FLAG, "")).unwrap();
+        let refused = select();
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("ClientOrdinaryApplication"));
+        assert!(fs::read(data).unwrap() == before);
+
+        fs::write(&descriptor, owner(!old)).unwrap();
+        ok(&select());
+        let after = dir.join(format!("after-{old}"));
+        ok(&run_without_platform(&[
+            "--telemetry".into(),
+            "infobase".into(),
+            "config".into(),
+            "export".into(),
+            db_path(&db),
+            platform.into(),
+            after.clone().into_os_string(),
+        ]));
+        assert_eq!(fs::read_to_string(after.join(OWNER)).unwrap(), owner(!old));
+        assert_eq!(fs::read(after.join(BODY)).unwrap(), body);
+    }
 }

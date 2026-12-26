@@ -679,6 +679,8 @@ fn encode_field_value(
         (IrValue::KeyValueStrings(pairs), ValueKind::KeyValueStringList) => {
             Ok(encode_key_value_string_list(pairs))
         }
+        (IrValue::StoredCommandGroup(g), ValueKind::CommandGroup) => Ok(g.encode()),
+        (IrValue::StoredPicture(p), ValueKind::Picture) => Ok(p.encode_current()),
         (IrValue::Picture(p), ValueKind::Picture) => {
             crate::picture_codec::encode_brace(p, resolver, label)
         }
@@ -889,6 +891,20 @@ pub fn decode_tuple_members(
                     .ok_or_else(|| anyhow!("missing FieldSpec {}", field_id.0))?;
                 let label = format!("{:?}.{}", schema.kind, field_id.0);
                 let val = match (spec.brace, spec.value_kind) {
+                    (_, ValueKind::CommandGroup) if schema.kind == ObjectKind::CommonCommand => {
+                        IrValue::StoredCommandGroup(
+                            crate::command_storage::StoredCommandGroup::decode(
+                                &items[index],
+                                &label,
+                            )?,
+                        )
+                    }
+                    (_, ValueKind::Picture) if schema.kind == ObjectKind::CommonCommand => {
+                        IrValue::StoredPicture(crate::command_storage::StoredPicture::decode(
+                            &items[index],
+                            &label,
+                        )?)
+                    }
                     (BraceSlot::TuplePair(first, second), ValueKind::Enum(map)) => {
                         let pair_code = format!(
                             "{},{}",
@@ -1178,7 +1194,16 @@ fn encode_tuple_with_deferred(
                     fallback = default_missing_field_value(spec, &label)?;
                     &fallback
                 };
-                let encoded = if matches!(spec.brace, BraceSlot::TuplePair(..)) {
+                // Standalone XML and EDT readers can leave names unbound.
+                // A stored literal stays literal, but an unresolved name
+                // must never become one through the generic picture codec.
+                let encoded = if schema.kind == ObjectKind::CommonCommand
+                    && *field_id == ibcmd_format_schema::common_command::F_PICTURE
+                    && let IrValue::Picture(picture) = value
+                {
+                    crate::command_storage::StoredPicture::from_picture(picture, resolver)?
+                        .encode_current()
+                } else if matches!(spec.brace, BraceSlot::TuplePair(..)) {
                     let (first, _) = enum_pair(spec.value_kind, value, &label)?;
                     Brace::atom(first)
                 } else {
@@ -2121,6 +2146,18 @@ pub fn decode_inline_row_with_revision(
     resolver: &dyn RefResolver,
     revision_lookup: impl FnOnce(&str, usize) -> Option<&'static ibcmd_format_schema::RevisionSpec>,
 ) -> Result<IrObject> {
+    Ok(decode_inline_row_with_revision_spec(kind, row, profile, resolver, revision_lookup)?.0)
+}
+
+/// Like [`decode_inline_row_with_revision`], returning the matched revision
+/// alongside the decoded object.
+pub fn decode_inline_row_with_revision_spec(
+    kind: ObjectKind,
+    row: &Brace,
+    profile: ProfileId,
+    resolver: &dyn RefResolver,
+    revision_lookup: impl FnOnce(&str, usize) -> Option<&'static ibcmd_format_schema::RevisionSpec>,
+) -> Result<(IrObject, &'static ibcmd_format_schema::RevisionSpec)> {
     let schema = ResolvedSchema::resolve_cached(kind, profile);
     let label = format!("{} row", kind.xml_name());
     let root = as_list(row, &label)?;
@@ -2149,7 +2186,7 @@ pub fn decode_inline_row_with_revision(
     if !schema.inline_children.is_empty() {
         object.children = decode_inline_collections(&root[3..], schema, profile, resolver)?;
     }
-    Ok(object)
+    Ok((object, revision))
 }
 
 /// Decodes a row with zero or more inline child collections (`{1, <tuple>, K, <collections>...}`).
@@ -2229,13 +2266,20 @@ pub fn encode_web_service_row(
     encode_inline_row(object, profile, resolver)
 }
 
-/// Decodes an `HTTPService` descriptor row with inline `URLTemplate` -> `Method` children.
+/// Decodes an `HTTPService` descriptor row (rev `2` or historical rev `1`)
+/// with inline `URLTemplate` -> `Method` children.
 pub fn decode_http_service_row(
     row: &Brace,
     profile: ProfileId,
     resolver: &dyn RefResolver,
 ) -> Result<IrObject> {
-    decode_inline_row(ObjectKind::HTTPService, row, profile, resolver)
+    decode_inline_row_with_revision(
+        ObjectKind::HTTPService,
+        row,
+        profile,
+        resolver,
+        ibcmd_format_schema::http_service::record_revision,
+    )
 }
 
 /// Encodes an `HTTPService` [`IrObject`] with inline `URLTemplate` -> `Method` children.
@@ -2569,7 +2613,18 @@ pub fn decode_constant_row_allowing_rev14(
     profile: ProfileId,
     resolver: &dyn RefResolver,
 ) -> Result<IrObject> {
-    decode_inline_row_with_revision(
+    Ok(decode_constant_row_with_revision(row, profile, resolver)?.0)
+}
+
+/// Decodes a `Constant` descriptor row and returns the schema revision that
+/// admitted it, so callers can gate historical-only projections without
+/// repeating the envelope layout.
+pub fn decode_constant_row_with_revision(
+    row: &Brace,
+    profile: ProfileId,
+    resolver: &dyn RefResolver,
+) -> Result<(IrObject, &'static ibcmd_format_schema::RevisionSpec)> {
+    decode_inline_row_with_revision_spec(
         ObjectKind::Constant,
         row,
         profile,
@@ -2678,7 +2733,29 @@ pub fn decode_common_attribute_row(
     profile: ProfileId,
     resolver: &dyn RefResolver,
 ) -> Result<IrObject> {
-    decode_standard_row(ObjectKind::CommonAttribute, row, profile, resolver)
+    use ibcmd_format_schema::common_attribute as schema;
+    let mut object = decode_inline_row_with_revision(
+        ObjectKind::CommonAttribute,
+        row,
+        profile,
+        resolver,
+        schema::record_revision,
+    )?;
+    let revision_tag = row
+        .as_list()
+        .and_then(|root| root.get(1))
+        .and_then(Brace::as_list)
+        .and_then(|payload| payload.first())
+        .and_then(Brace::as_atom)
+        .ok_or_else(|| anyhow!("CommonAttribute row has no revision tag"))?;
+    let resolved = ResolvedSchema::resolve_cached(ObjectKind::CommonAttribute, profile);
+    for spec in &resolved.fields {
+        if let Some(default_xml) = schema::omitted_field_value(revision_tag, spec.id) {
+            let value = default_ir_value(spec.value_kind, default_xml, spec.id.0)?;
+            object.set(spec.id, value);
+        }
+    }
+    Ok(object)
 }
 
 pub fn encode_common_attribute_row(
