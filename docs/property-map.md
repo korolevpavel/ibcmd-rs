@@ -136,3 +136,19 @@ The report carries the source revision, per-class and pilot totals and
 per-case paths relative to `coverage/<build>/combined/native`. A changed
 case names the first differing observation. A missing operation-specific
 reference remains unverified even when the edited tag survives.
+
+## Historical measurement on 58fc7b5b4 with the audit extension
+
+| Build | Verified reads | Explicit zeros included | Pilot reads | Task links |
+|---|---:|---:|---:|---:|
+| 8.3.27.2214 | 4,243/4,243 | 4 | 308/308 | 17/17 |
+| 8.5.1.1150 | 4,291/4,291 | 2 | 280/280 | 17/17 |
+| 8.5.1.1529 | 4,833/4,833 | 4 | 328/328 | 17/17 |
+
+All 13,357 original observations and ten explicit zeros agreed. Each build
+had the same transition counts. Of five pilot changes, five survived
+readback. Of 141 remaining changes, 12 survived and 129 were refused.
+All 146 omissions were refused. For BusinessProcess.Task both operations
+returned `load_failed` (exit 2) without publishing a CF. These measurements
+describe the converter on this base. None of the 876 transitions has an
+independent platform witness. The audit makes no claim of edit parity.
