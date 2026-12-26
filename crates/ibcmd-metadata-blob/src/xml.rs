@@ -54,7 +54,7 @@ impl Element {
         };
         if nodes.next().is_some()
             || !node.children.is_empty()
-            || node.is_nil()
+            || matches!(node.attr("nil").map(str::trim), Some("true" | "1"))
             || node.text.trim().is_empty()
         {
             bail!("expected one scalar {name}");

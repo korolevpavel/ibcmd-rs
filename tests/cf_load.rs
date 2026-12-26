@@ -1354,6 +1354,20 @@ fn stored_scalar_forward_and_reverse_preserve_tree() {
         );
         assert_ne!(edited, original);
         changes.push((path, edited, original));
+        // The stored flag becomes visible when this register gains a period.
+        // Exercise both projections in the same full-tree comparison.
+        let path = tree.join("InformationRegisters/CovMainFilterOnPeriod_true.xml");
+        let original = fs::read_to_string(&path).unwrap();
+        let edited = original
+            .replacen(
+                ">Nonperiodical</InformationRegisterPeriodicity>",
+                ">Day</InformationRegisterPeriodicity>",
+                1,
+            )
+            .replacen("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true", 1);
+        assert!(edited.contains(">Day</InformationRegisterPeriodicity>"));
+        assert!(edited.contains("<MainFilterOnPeriod>true</MainFilterOnPeriod>"));
+        changes.push((path, edited, original));
         for reverse in [false, true] {
             for (path, edited, original) in &changes {
                 fs::write(path, if reverse { original } else { edited }).unwrap();

@@ -138,19 +138,88 @@ impl Control<'_> {
     }
 }
 
+fn overlay(build: &str, base: &Path, out: &Path, data: &str) -> Result<(bool, String)> {
+    let doc = MetadataXml::parse(data.as_bytes())?;
+    let uuid = doc.object()?.attr("uuid").context("UUID")?;
+    let xml = out.with_extension("xml");
+    fs::write(&xml, data)?;
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_ibcmd-rs"))
+        .args(["--telemetry", "cf", "overlay"])
+        .arg(format!("--platform={build}"))
+        .arg(base)
+        .arg(out)
+        .arg("--metadata-xml")
+        .arg(format!("{uuid}={}", xml.display()))
+        .output()?;
+    Ok((
+        run.status.success(),
+        format!(
+            "{} {}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        ),
+    ))
+}
+
+#[test]
+fn overlay_checks_the_effective_period_filter_before_publication() -> Result<()> {
+    for build in ["8.3.27.2214", "8.5.1.1150", "8.5.1.1529"] {
+        let root = coverage_paths::root()
+            .join("coverage")
+            .join(build)
+            .join("combined");
+        let scratch = crate::common::Scratch::new("scalar-overlay-period");
+        let base = scratch.join("base.cf");
+        let out = scratch.join("out.cf");
+        let restored = scratch.join("restored.cf");
+        let cf = decode_base64_mime(&fs::read_to_string(root.join("configuration.cf.b64"))?)
+            .context("saved CF")?;
+        fs::write(&base, &cf)?;
+        // This saved flag is set but invisible while the register has no period.
+        let original = fs::read_to_string(
+            root.join("native/InformationRegisters/CovMainFilterOnPeriod_true.xml"),
+        )?;
+        let inactive = "<MainFilterOnPeriod>false</MainFilterOnPeriod>";
+        let active = "<MainFilterOnPeriod>true</MainFilterOnPeriod>";
+        let day = original.replacen(
+            ">Nonperiodical</InformationRegisterPeriodicity>",
+            ">Day</InformationRegisterPeriodicity>",
+            1,
+        );
+        ensure!(day != original && day.contains(inactive));
+        for input in [&day, &day.replace(inactive, "")] {
+            let (ok, message) = overlay(build, &base, &out, input)?;
+            ensure!(
+                !ok && message.contains("MainFilterOnPeriod"),
+                "{build}: {message}"
+            );
+            ensure!(!out.exists() && fs::read(&base)? == cf);
+        }
+        let (ok, message) = overlay(build, &base, &out, &day.replace(inactive, active))?;
+        ensure!(ok && out.is_file(), "{build}: {message}");
+        let (ok, message) = overlay(build, &out, &restored, &original.replace(inactive, active))?;
+        ensure!(
+            !ok && message.contains("MainFilterOnPeriod"),
+            "{build}: {message}"
+        );
+        ensure!(!restored.exists());
+        let (ok, message) = overlay(build, &out, &restored, &original)?;
+        ensure!(ok && restored.is_file(), "{build}: {message}");
+    }
+    Ok(())
+}
+
 #[test]
 fn overlay_refuses_an_unconfirmed_scalar_profile_before_publication() -> Result<()> {
     let fixture = coverage_paths::root().join("coverage-records/platform-854");
     let scratch = crate::common::Scratch::new("scalar-overlay-profile");
     let base = scratch.join("base.cf");
     let out = scratch.join("out.cf");
-    let xml = scratch.join("Catalog.xml");
     let cf = decode_base64_mime(&fs::read_to_string(fixture.join("modern.cf.b64"))?)
         .context("saved CF")?;
     fs::write(&base, &cf)?;
     let original = fs::read_to_string(fixture.join("xml/Catalogs/CovLegacyCatalog.xml"))?;
     let doc = MetadataXml::parse(original.as_bytes())?;
-    let uuid = doc.object()?.attr("uuid").context("UUID")?;
     ensure!(doc.version() == Some("2.22"));
     let edited = original.replacen(
         "<CodeLength>9</CodeLength>",
@@ -159,23 +228,8 @@ fn overlay_refuses_an_unconfirmed_scalar_profile_before_publication() -> Result<
     );
     ensure!(edited != original);
     for data in [&edited, &edited.replace(" version=\"2.22\"", "")] {
-        fs::write(&xml, data)?;
-        let run = std::process::Command::new(env!("CARGO_BIN_EXE_ibcmd-rs"))
-            .args(["--telemetry", "cf", "overlay", "--platform=8.5.4.2072"])
-            .arg(&base)
-            .arg(&out)
-            .arg("--metadata-xml")
-            .arg(format!("{uuid}={}", xml.display()))
-            .output()?;
-        let message = format!(
-            "{} {}",
-            String::from_utf8_lossy(&run.stdout),
-            String::from_utf8_lossy(&run.stderr)
-        );
-        ensure!(
-            !run.status.success() && message.contains("CodeLength"),
-            "{message}"
-        );
+        let (ok, message) = overlay("8.5.4.2072", &base, &out, data)?;
+        ensure!(!ok && message.contains("CodeLength"), "{message}");
         ensure!(!out.exists() && fs::read(&base)? == cf);
     }
     Ok(())

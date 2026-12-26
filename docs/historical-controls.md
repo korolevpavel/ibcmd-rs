@@ -78,12 +78,20 @@ give 188 transitions because some enumerations have several probes.
   per build in the original property map.
 * The [CF test](../tests/cf_load.rs) changes each probe to the template value
   in its own XML file and edits Catalog.DescriptionLength from 25 to 10 on the
-  template itself. It loads the batch over the saved CF, exports it, restores
+  template itself. An additional register changes from nonperiodical to
+  daily with an explicit filter matching the stored flag. The test loads
+  the batch over the saved CF, exports it, restores
   the XML over the **changed** CF and exports again. Each comparison checks all
   paths and bytes except ConfigDumpInfo.xml. A failure in one edit fails the
   batch. These are six CF loads, not 564 separate CLI runs.
 * The catalog unit test checks byte preservation, including opaque data,
   all declared revisions, malformed edits, owner identity and adoption.
+  Both true spellings of `xsi:nil` reject a simultaneous scalar value.
+* A saved nonperiodical register has a stored period filter of true but
+  exports false. Changing its period to Day reveals that flag. The overlay
+  tests require an explicit, consistent filter when its effective value
+  changes, in both directions. A missing or contradictory request stops
+  publication. The original flag stays intact.
 
 These tests cover existing ordinary descriptors. The complete edited CF has
 no independently produced platform counterpart. Its readback is performed

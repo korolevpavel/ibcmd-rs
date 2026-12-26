@@ -6396,6 +6396,62 @@ mod stored_scalar {
         }
     }
 
+    // A stored period filter can be masked by either selector. Check its
+    // projection with the reader's policy before publishing a selector edit.
+    fn check_period_filter(
+        text: &str,
+        slots: &[Span],
+        layout: &RevisionSpec,
+        schema: &ResolvedSchema,
+        props: &xml::Element,
+    ) -> Result<()> {
+        use ibcmd_format_schema::information_register::{
+            F_MAIN_FILTER_ON_PERIOD, F_PERIODICITY, F_WRITE_MODE,
+        };
+        use ibcmd_schema::information_register_policy::main_filter_on_period;
+
+        let stored = |id| {
+            layout
+                .slot(slots, SlotAccounting::Field(id))
+                .map(|span| &text[span.clone()])
+                .with_context(|| format!("missing slot for {}", id.0))
+        };
+        let selector = |id| -> Result<_> {
+            let field = schema.field(id).context("missing register selector")?;
+            let ValueKind::Enum(values) = field.value_kind else {
+                bail!("expected register selector enumeration")
+            };
+            let old = values
+                .from_brace(stored(id)?)
+                .and_then(|v| v.xml)
+                .with_context(|| format!("invalid stored {}", id.0))?;
+            Ok((old, props.explicit_scalar(field.xml.tag)?.unwrap_or(old)))
+        };
+        let (period, next_period) = selector(F_PERIODICITY)?;
+        let (mode, next_mode) = selector(F_WRITE_MODE)?;
+        if (period, mode) == (next_period, next_mode) {
+            return Ok(());
+        }
+        let flag = ibcmd_1c_text::parse_1c_bool_flag(stored(F_MAIN_FILTER_ON_PERIOD)?)
+            .context("invalid stored MainFilterOnPeriod")?;
+        let tag = schema
+            .field(F_MAIN_FILTER_ON_PERIOD)
+            .context("missing filter field")?
+            .xml
+            .tag;
+        let expected = match props.explicit_scalar(tag)? {
+            Some(value) => IrValue::parse_text(ValueKind::Bool, Some(value))?.as_bool(),
+            None => main_filter_on_period(flag, period, mode),
+        };
+        let actual = main_filter_on_period(flag, next_period, next_mode)
+            .context("unsupported InformationRegister period or write mode")?;
+        ensure!(
+            expected == Some(actual),
+            "InformationRegister period and write mode would export {tag}={actual}"
+        );
+        Ok(())
+    }
+
     pub(super) fn patch(
         mut text: String,
         properties: &SimpleMetadataXmlProperties,
@@ -6507,7 +6563,13 @@ mod stored_scalar {
                     .with_context(|| format!("no stored slot for {kind}.{}", field.xml.tag))?;
                 targets.push((field.xml.tag, field.value_kind, span));
             }
-            header(&text, &slots, layout).with_context(error)?
+            let header = header(&text, &slots, layout).with_context(error)?;
+            if schema.kind == ObjectKind::InformationRegister
+                && header.belonging == ObjectBelonging::Native
+            {
+                check_period_filter(&text, &slots, layout, schema, props)?;
+            }
+            header
         };
         ensure!(
             header.uuid.eq_ignore_ascii_case(&properties.uuid),
@@ -7788,12 +7850,22 @@ mod tests {
                 "<DescriptionLength> </DescriptionLength>",
                 "<DescriptionLength>10</DescriptionLength><DescriptionLength>20</DescriptionLength>",
                 "<DescriptionLength nil=\"true\">10</DescriptionLength>",
+                r#"<DescriptionLength xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="1">10</DescriptionLength>"#,
+                r#"<DescriptionLength nil="  true ">10</DescriptionLength>"#,
+                r#"<DescriptionLength nil=" 1 ">10</DescriptionLength>"#,
                 "<DescriptionLength><Value>10</Value></DescriptionLength>",
                 "<DescriptionLength>4294967296</DescriptionLength>",
                 "<CodeType>Unknown</CodeType>",
                 "<CodeType>string</CodeType>",
             ] {
                 assert!(patch(&original, invalid).is_err(), "{invalid}");
+            }
+            for flag in ["false", "0"] {
+                let fields = format!(r#"<CodeLength nil="{flag}">11</CodeLength>"#);
+                assert_eq!(
+                    patch(&original, &fields)?,
+                    row(revision.revision_tag, "1", "11", "2")
+                );
             }
             let other = original.replace(uuid, "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb");
             let change = "<DescriptionLength>10</DescriptionLength>";
