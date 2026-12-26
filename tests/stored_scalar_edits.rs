@@ -187,7 +187,18 @@ fn overlay_checks_the_effective_period_filter_before_publication() -> Result<()>
             1,
         );
         ensure!(day != original && day.contains(inactive));
-        for input in [&day, &day.replace(inactive, "")] {
+        let mut sparse = original.clone();
+        let start = original
+            .find("<UseStandardCommands>")
+            .context("first scalar")?;
+        let end = original.find("</Properties>").context("properties end")?;
+        sparse.replace_range(start..end, active);
+        for input in [
+            &day,
+            &day.replace(inactive, ""),
+            &original.replace(inactive, active),
+            &sparse,
+        ] {
             let (ok, message) = overlay(build, &base, &out, input)?;
             ensure!(
                 !ok && message.contains("MainFilterOnPeriod"),

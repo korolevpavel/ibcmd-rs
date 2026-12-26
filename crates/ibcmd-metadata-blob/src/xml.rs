@@ -52,10 +52,11 @@ impl Element {
         let Some(node) = nodes.next() else {
             return Ok(None);
         };
-        if nodes.next().is_some()
-            || !node.children.is_empty()
-            || matches!(node.attr("nil").map(str::trim), Some("true" | "1"))
-            || node.text.trim().is_empty()
+        let nil = node.attr("nil").map(str::trim).is_some_and(|value| {
+            value == ibcmd_1c_text::xml_bool(true)
+                || ibcmd_1c_text::parse_1c_bool_flag(value) == Some(true)
+        });
+        if nodes.next().is_some() || !node.children.is_empty() || nil || node.text.trim().is_empty()
         {
             bail!("expected one scalar {name}");
         }

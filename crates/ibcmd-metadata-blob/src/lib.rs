@@ -6307,7 +6307,7 @@ mod stored_scalar {
     use anyhow::{Context, Result, bail, ensure};
     use ibcmd_format_schema::{
         ObjectKind, ProfileId, ResolvedSchema, RevisionSpec, SlotAccounting, ValueKind,
-        basic_feature, basic_form, catalog,
+        basic_feature, basic_form, catalog, information_register::F_MAIN_FILTER_ON_PERIOD,
     };
     use ibcmd_ir::{
         db_object_codec::db_wire_spec,
@@ -6397,7 +6397,7 @@ mod stored_scalar {
     }
 
     // A stored period filter can be masked by either selector. Check its
-    // projection with the reader's policy before publishing a selector edit.
+    // projection with the reader's policy even for a filter-only request.
     fn check_period_filter(
         text: &str,
         slots: &[Span],
@@ -6405,9 +6405,7 @@ mod stored_scalar {
         schema: &ResolvedSchema,
         props: &xml::Element,
     ) -> Result<()> {
-        use ibcmd_format_schema::information_register::{
-            F_MAIN_FILTER_ON_PERIOD, F_PERIODICITY, F_WRITE_MODE,
-        };
+        use ibcmd_format_schema::information_register::{F_PERIODICITY, F_WRITE_MODE};
         use ibcmd_schema::information_register_policy::main_filter_on_period;
 
         let stored = |id| {
@@ -6429,9 +6427,6 @@ mod stored_scalar {
         };
         let (period, next_period) = selector(F_PERIODICITY)?;
         let (mode, next_mode) = selector(F_WRITE_MODE)?;
-        if (period, mode) == (next_period, next_mode) {
-            return Ok(());
-        }
         let flag = ibcmd_1c_text::parse_1c_bool_flag(stored(F_MAIN_FILTER_ON_PERIOD)?)
             .context("invalid stored MainFilterOnPeriod")?;
         let tag = schema
@@ -6483,7 +6478,11 @@ mod stored_scalar {
             }
             if let Some(owner) = owner {
                 for profile in ProfileId::ALL {
-                    for field in ResolvedSchema::resolve_cached(owner, *profile).direct_scalars() {
+                    let schema = ResolvedSchema::resolve_cached(owner, *profile);
+                    for field in schema
+                        .direct_scalars()
+                        .chain(schema.field(F_MAIN_FILTER_ON_PERIOD))
+                    {
                         if props.child(field.xml.tag).is_some() {
                             requested.insert(field.xml.tag);
                         }
@@ -6502,7 +6501,10 @@ mod stored_scalar {
             .flat_map(ResolvedSchema::direct_scalars)
             .filter(|f| props.child(f.xml.tag).is_some())
             .collect();
-        if fields.is_empty() && !form_commands {
+        let requested_filter = schema
+            .and_then(|s| s.field(F_MAIN_FILTER_ON_PERIOD))
+            .filter(|f| props.child(f.xml.tag).is_some());
+        if fields.is_empty() && !form_commands && requested_filter.is_none() {
             return patch_simple_metadata_header_text(text, properties);
         }
         let error = || {
@@ -6513,6 +6515,8 @@ mod stored_scalar {
                 } else {
                     fields
                         .iter()
+                        .copied()
+                        .chain(requested_filter)
                         .map(|f| f.xml.tag)
                         .collect::<Vec<_>>()
                         .join(", ")
