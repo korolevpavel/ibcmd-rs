@@ -85,17 +85,29 @@ a different variant's UUID or the converter itself.
 
 ## Source boundaries
 
-The original 146 rows and their dictionary were not attached to #1437.
-The cited totals do not determine their identities. We keep those counts
-separate and label the source rows missing. The named probes yield the
-same expanded inventory on 8.3.27.2214, 8.5.1.1150 and 8.5.1.1529.
-There is no evidence that simply discarding 17 current fields would
-recreate the original 141 non-pilot controls. A different gitlink is
-reported independently. Never promote current counts to historical proof.
+The original #1437 discussion contained aggregate counts. The
+[recovered keys](https://github.com/Untru/ibcmd-rs/blob/672790045fc9d75981a064cfb0fa627f616a3dab/tools/coverage/historical_controls.tsv)
+allow a separate reconstruction with `--inventory historical`. The default
+`expanded` run keeps all 163 scalar controls. Both use the same pinned
+fixtures. The historical run excludes eight ExchangePlan and ten
+InformationRegister controls and adds BusinessProcess.Task. It verifies
+the SHA-256 of the sorted six-column TSV (UTF-8, LF) before measurement.
+Subsystem.IncludeHelpInContents counts once. Vertical bars pair nodes
+57925 and 57952 with conditions 57907 and 57933 respectively.
+
+Append `--inventory historical` to the command above with a fresh report
+path. Run twice with the same binaries and compare the files with `cmp`.
+Use the full mode to exercise all 141 non-pilot controls. For each of the
+17 revision-30 processes per build, compare the stored UUID with the Task
+owner selected by native XML name and verify the exported link and target.
+CovTemplate supplies the original Task.CovTask. CovAddressedProcess supplies
+Task.CovAddressedTask for the replacement. Remove the template's Task tag
+for omission. Both operations lack an independent platform witness on the
+same owner. See the case's `independent` status even for an exact readback.
 
 | Inventory | Classes | Fields | Exact unguarded | Conditional | Missing name | Missing type |
 |---|---:|---:|---:|---:|---:|---:|
-| #1437 aggregate | 26 | 146 | 69 | 45 | 25 | 7 |
+| Historical selection | 26 | 146 | 69 | 45 | 25 | 7 |
 | Named direct scalar probes | 28 | 163 | 75 | 52 | 29 | 7 |
 
 The static comparison uses only observations of the pinned
@@ -105,7 +117,7 @@ then the corresponding localized property in the owner's serialization
 tree. TSV `line` identifies that node. `conditions` lists enclosing
 condition lines, outermost first. No condition is evaluated as a current
 platform default. The older Catalog tree ends at revision 53.
-For the unmatched names keep the following distinctions.
+For the expanded selection keep the following distinctions.
 
 - Twenty data-history flags have no exact names in the ten affected class
   declarations. Eighteen are inherited. The two Constant flags have their

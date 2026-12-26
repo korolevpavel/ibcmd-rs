@@ -2,3 +2,4 @@
 2. [x] Measure reads and report operation gaps by profile and pilot membership (#1472). The pilot mode measured 14,450 reads, 15 explicit updates and 15 omissions on the three builds.
 3. [x] Test loss, duplicates, zero substitution and reproducibility (#1472). Thirteen property-map tests passed and two pilot-mode reports were byte-identical.
 4. [ ] Verify the identities of the historical 146 rows against the source inventory when available (#1472).
+5. [ ] Measure reference edits and omissions and repeat the historical audit (#1472).
