@@ -181,8 +181,7 @@ aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb,dddddd
     for version in ["", " version=\"2.22\""] {
         let input = edited.replace("<MetaDataObject ", &format!("<MetaDataObject{version} "));
         let error = compile_or_patch_descriptor_blob(&base_blob, input.as_bytes(), None)
-            .err()
-            .expect("unconfirmed scalar profile");
+            .expect_err("unconfirmed scalar profile");
         assert!(format!("{error:#}").contains(field));
     }
 }
