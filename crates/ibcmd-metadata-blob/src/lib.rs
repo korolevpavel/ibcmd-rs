@@ -6416,8 +6416,28 @@ mod stored_scalar {
             .object()?
             .child("Properties")
             .context("missing Properties")?;
-        let profile = doc.version().and_then(ProfileId::from_xml_version);
-        let Some(profile @ (ProfileId::V8_3_27 | ProfileId::V8_5_1)) = profile else {
+        let form_commands =
+            kind == COMMON_FORM_KIND && props.child(basic_form::COMMON_FORM_COMMANDS).is_some();
+        let Some(profile) = doc.version().and_then(ProfileId::from_xml_version) else {
+            // Overlay can publish without a second XML export. Recognize
+            // requests here without choosing a fallback storage layout.
+            let mut requested = std::collections::BTreeSet::new();
+            if form_commands {
+                requested.insert(basic_form::COMMON_FORM_COMMANDS);
+            }
+            if let Some(owner) = owner {
+                for profile in ProfileId::ALL {
+                    for field in ResolvedSchema::resolve_cached(owner, *profile).direct_scalars() {
+                        if props.child(field.xml.tag).is_some() {
+                            requested.insert(field.xml.tag);
+                        }
+                    }
+                }
+            }
+            ensure!(
+                requested.is_empty(),
+                "missing or unknown XML version for {kind} scalar edits {requested:?}"
+            );
             return patch_simple_metadata_header_text(text, properties);
         };
         let schema = owner.map(|owner| ResolvedSchema::resolve_cached(owner, profile));
@@ -6426,8 +6446,6 @@ mod stored_scalar {
             .flat_map(ResolvedSchema::direct_scalars)
             .filter(|f| props.child(f.xml.tag).is_some())
             .collect();
-        let form_commands =
-            kind == COMMON_FORM_KIND && props.child(basic_form::COMMON_FORM_COMMANDS).is_some();
         if fields.is_empty() && !form_commands {
             return patch_simple_metadata_header_text(text, properties);
         }
@@ -6506,6 +6524,10 @@ mod stored_scalar {
             let new = wire(kind_of_value, old, input)
                 .with_context(|| format!("invalid {kind}.{name}"))?;
             if old != new {
+                ensure!(
+                    profile.supports_stored_scalar_edits(),
+                    "unsupported XML profile for {kind}.{name} edit"
+                );
                 edits.push((span.clone(), new));
             }
         }

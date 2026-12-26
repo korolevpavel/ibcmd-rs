@@ -136,6 +136,11 @@ impl ProfileId {
             .find(|profile| profile.xml_version() == version)
     }
 
+    /// Profiles with stored ordinary owner edits checked in both directions.
+    pub const fn supports_stored_scalar_edits(self) -> bool {
+        matches!(self, Self::V8_3_27 | Self::V8_5_1)
+    }
+
     /// Whether Designer XML `<MetaDataObject>` declares `xmlns:pal`.
     pub const fn has_palette_namespace(self) -> bool {
         matches!(self, Self::V8_5_1 | Self::V8_5_4)

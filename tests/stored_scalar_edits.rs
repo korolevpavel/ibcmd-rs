@@ -139,6 +139,49 @@ impl Control<'_> {
 }
 
 #[test]
+fn overlay_refuses_an_unconfirmed_scalar_profile_before_publication() -> Result<()> {
+    let fixture = coverage_paths::root().join("coverage-records/platform-854");
+    let scratch = crate::common::Scratch::new("scalar-overlay-profile");
+    let base = scratch.join("base.cf");
+    let out = scratch.join("out.cf");
+    let xml = scratch.join("Catalog.xml");
+    let cf = decode_base64_mime(&fs::read_to_string(fixture.join("modern.cf.b64"))?)
+        .context("saved CF")?;
+    fs::write(&base, &cf)?;
+    let original = fs::read_to_string(fixture.join("xml/Catalogs/CovLegacyCatalog.xml"))?;
+    let doc = MetadataXml::parse(original.as_bytes())?;
+    let uuid = doc.object()?.attr("uuid").context("UUID")?;
+    ensure!(doc.version() == Some("2.22"));
+    let edited = original.replacen(
+        "<CodeLength>9</CodeLength>",
+        "<CodeLength>10</CodeLength>",
+        1,
+    );
+    ensure!(edited != original);
+    for data in [&edited, &edited.replace(" version=\"2.22\"", "")] {
+        fs::write(&xml, data)?;
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_ibcmd-rs"))
+            .args(["--telemetry", "cf", "overlay", "--platform=8.5.4.2072"])
+            .arg(&base)
+            .arg(&out)
+            .arg("--metadata-xml")
+            .arg(format!("{uuid}={}", xml.display()))
+            .output()?;
+        let message = format!(
+            "{} {}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        ensure!(
+            !run.status.success() && message.contains("CodeLength"),
+            "{message}"
+        );
+        ensure!(!out.exists() && fs::read(&base)? == cf);
+    }
+    Ok(())
+}
+
+#[test]
 fn edits_and_restores_each_saved_scalar() -> Result<()> {
     ensure!(CONTROLS.lines().skip(1).count() == 163 && PROBES.lines().count() == 188);
     let mut failures = Vec::new();

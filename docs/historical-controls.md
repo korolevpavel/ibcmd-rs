@@ -83,7 +83,7 @@ give 188 transitions because some enumerations have several probes.
   paths and bytes except ConfigDumpInfo.xml. A failure in one edit fails the
   batch. These are six CF loads, not 564 separate CLI runs.
 * The catalog unit test checks byte preservation, including opaque data,
-  both declared revisions, malformed edits, owner identity and adoption.
+  all declared revisions, malformed edits, owner identity and adoption.
 
 These tests cover existing ordinary descriptors. The complete edited CF has
 no independently produced platform counterpart. Its readback is performed
