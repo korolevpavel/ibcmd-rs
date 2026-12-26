@@ -122,6 +122,19 @@ fn assert_overlay(base: &[u8]) {
     );
     let bytes = unpack(&fs::read(root.join("changed").join(FILE)).unwrap());
     assert_eq!(bytes, unpack(&expected.blob));
+    let commented = edit.replace(">false</AutoTitle>", "><!-- note -->false</AutoTitle>");
+    assert_ne!(commented, edit);
+    fs::write(root.join("Form.xml"), commented).unwrap();
+    let result = run(&root, KEY, "comment");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        unpack(&fs::read(root.join("comment").join(FILE)).unwrap()),
+        bytes
+    );
     assert_eq!(bytes.len(), marked.len());
     assert_eq!(
         bytes
@@ -165,4 +178,48 @@ fn bad_key_missing_row_and_invalid_payload_do_not_publish() {
     assert!(!invalid.status.success());
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid packed form row"));
     assert!(!root.join("result").exists());
+}
+
+#[test]
+fn unchanged_highly_compressible_form_preserves_stored_blocks() {
+    let root = crate::common::Scratch::new("rows-overlay-compressible");
+    let rows = root.join("rows");
+    fs::create_dir(&rows).unwrap();
+    let module = "//".to_owned() + &"x".repeat(512 * 1024);
+    let native = ibcmd_form_writer::pack_native_form_body_blob_through(
+        FORM.as_bytes(),
+        Some(module.as_bytes()),
+        None,
+        None,
+    )
+    .unwrap();
+    let plain = ibcmd_module_blob::inflate_raw(&native.blob).unwrap();
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::none());
+    encoder.write_all(&plain).unwrap();
+    let original = encoder.finish().unwrap();
+    let patched = pack_form_body_blob_from_form_xml(&original, FORM.as_bytes(), None).unwrap();
+    assert_eq!(
+        ibcmd_module_blob::inflate_raw(&patched.blob).unwrap(),
+        plain
+    );
+    assert!(
+        decode_payload(
+            PayloadEncoding::RawDeflate,
+            &patched.blob,
+            ResourceLimits::default()
+        )
+        .is_err()
+    );
+    fs::write(root.join("Form.xml"), FORM).unwrap();
+    fs::write(rows.join(FILE), &original).unwrap();
+    let same = run(&root, KEY, "same");
+    assert!(
+        same.status.success(),
+        "{}",
+        String::from_utf8_lossy(&same.stderr)
+    );
+    assert_eq!(fs::read(root.join("same").join(FILE)).unwrap(), original);
+    fs::write(rows.join(FILE), patched.blob).unwrap();
+    assert!(!run(&root, KEY, "excessive").status.success());
+    assert!(!root.join("excessive").exists());
 }

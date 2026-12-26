@@ -83,8 +83,14 @@ fn check_form(xml: &[u8], version: &str) -> Result<()> {
         );
         if child.name().local() == "AutoTitle" {
             ensure!(!auto_title_seen, "duplicate Form property AutoTitle");
+            let mut content = child.children().iter().filter(|node| match node {
+                XmlNode::Comment(_) => false,
+                XmlNode::Text(value) => !value.value().trim().is_empty(),
+                _ => true,
+            });
             ensure!(
-                matches!(child.children(), [XmlNode::Text(value)] if matches!(value.value().trim(), "true" | "false")),
+                matches!(content.next(), Some(XmlNode::Text(value)) if matches!(value.value().trim(), "true" | "false"))
+                    && content.next().is_none(),
                 "expected a boolean Form property AutoTitle"
             );
             auto_title_seen = true;
@@ -147,11 +153,24 @@ pub fn run(command: RowsCommand) -> Result<()> {
     validate(before.bytes()).context("unsupported original managed form")?;
     let patched = pack_form_body_blob_from_form_xml(&original, &xml, None)
         .context("cannot patch the stored managed form")?;
-    let after = unpack(&patched.blob)?;
-    let unchanged = before.bytes() == after.bytes();
-    if !unchanged {
-        validate(after.bytes()).context("unsupported patched managed form")?;
-    }
+    let unchanged = match unpack(&patched.blob) {
+        Ok(after) if before.bytes() == after.bytes() => true,
+        Ok(after) => {
+            validate(after.bytes()).context("unsupported patched managed form")?;
+            false
+        }
+        // The writer can compress unchanged plaintext more densely than
+        // the input. Prove a no-op with the same encoder without relaxing
+        // the decoder limits on either input or newly published rows.
+        Err(error) => {
+            if patched.plain_bytes != before.bytes().len()
+                || ibcmd_module_blob::deflate_raw(before.bytes())? != patched.blob
+            {
+                return Err(error.into());
+            }
+            true
+        }
+    };
     let bytes = if unchanged { original } else { patched.blob };
     let entry = SourceEntry::from_bytes(SourcePath::new(&filename)?, bytes)?;
     publish_new(&SourceTree::new(vec![entry])?, rows_out)?;
