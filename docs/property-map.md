@@ -95,9 +95,21 @@ the SHA-256 of the sorted six-column TSV (UTF-8, LF) before measurement.
 Subsystem.IncludeHelpInContents counts once. Vertical bars pair nodes
 57925 and 57952 with conditions 57907 and 57933 respectively.
 
-Append `--inventory historical` to the command above with a fresh report
-path. Run twice with the same binaries and compare the files with `cmp`.
-Use the full mode to exercise all 141 non-pilot controls. For each of the
+After setting `dir`, `binary` and `digest` above, reproduce both full reports
+with the same binaries and two unused paths. Run from the repository root.
+
+```sh
+(
+  set -e
+  for report in historical-1.json historical-2.json; do
+    python3 -B tools/coverage/property_map.py "$binary" "$dir/examples/property_slots" \
+      "$report" --sha256 "$digest" --inventory historical --mode all
+  done
+  cmp historical-1.json historical-2.json
+)
+```
+
+Full mode exercises all 141 non-pilot controls. For each of the
 17 revision-30 processes per build, compare the stored UUID with the Task
 owner selected by native XML name and verify the exported link and target.
 CovTemplate supplies the original Task.CovTask. CovAddressedProcess supplies
