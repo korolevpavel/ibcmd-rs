@@ -139,13 +139,16 @@ reference remains unverified even when the edited tag survives.
 
 ## Historical measurement on 58fc7b5b4 with the audit extension
 
-| Build | Verified reads | Explicit zeros included | Pilot reads | Task links |
+| Build | Verified reads | Catalog zeros outside the original dictionary | Pilot reads | Task links |
 |---|---:|---:|---:|---:|
 | 8.3.27.2214 | 4,243/4,243 | 4 | 308/308 | 17/17 |
 | 8.5.1.1150 | 4,291/4,291 | 2 | 280/280 | 17/17 |
 | 8.5.1.1529 | 4,833/4,833 | 4 | 328/328 | 17/17 |
 
-All 13,357 original observations and ten explicit zeros agreed. Each build
+The 13,357 observations include zeros in ChartOfAccounts and ScheduledJob.
+Ten additional explicit zeros outside the original dictionary belong to
+Catalog.CodeLength and Catalog.DescriptionLength (five each). All 13,367
+reads agreed. Each build
 had the same transition counts. Of five pilot changes, five survived
 readback. Of 141 remaining changes, 12 survived and 129 were refused.
 All 146 omissions were refused. For BusinessProcess.Task both operations
